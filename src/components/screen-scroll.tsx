@@ -11,6 +11,13 @@ const THRESHOLD = 40;
 /* après un glissé, l'inertie d'un pavé tactile continue d'envoyer des crans :
    on les ignore tant qu'ils arrivent à moins de ce délai les uns des autres */
 const QUIET_MS = 180;
+/* l'inertie ne fait que décroître : un cran nettement plus fort que le
+   précédent (×BOOST, et d'au moins BOOST_MIN px) est un nouveau geste, même
+   sans pause. Pas avant GESTURE_MS après le dernier cran retenu, le temps que
+   le doigt du geste précédent ait fini d'accélérer. */
+const BOOST = 1.5;
+const BOOST_MIN = 8;
+const GESTURE_MS = 250;
 /* un écran plus haut que la fenêtre se lit en plusieurs pas : on garde ce
    recouvrement entre deux pas pour ne pas perdre le fil */
 const OVERLAP = 40;
@@ -39,6 +46,13 @@ export function ScreenScroll() {
     let settle = false;
     let total = 0;
     let lastWheel = 0;
+    /* le dernier cran reçu (valeur absolue, sens) et l'heure du dernier
+       geste retenu, pour reconnaître un nouveau geste dans l'inertie */
+    let lastAbs = 0;
+    let lastSign = 0;
+    let lastStep = 0;
+    /* un geste reçu pendant un glissé : il part dès que celui-ci finit */
+    let queued = 0;
     let frame = 0;
 
     /* une popup ouverte garde la main : le clavier ou la molette ne font
@@ -74,8 +88,14 @@ export function ScreenScroll() {
       const step = (now: number) => {
         const t = Math.min(1, (now - start) / DURATION);
         window.scrollTo(0, from + (to - from) * ease(t));
-        if (t < 1) frame = requestAnimationFrame(step);
-        else stop();
+        if (t < 1) {
+          frame = requestAnimationFrame(step);
+          return;
+        }
+        stop();
+        const dir = queued;
+        queued = 0;
+        if (dir && active()) go(dir);
       };
       frame = requestAnimationFrame(step);
     };
@@ -115,20 +135,34 @@ export function ScreenScroll() {
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       e.preventDefault();
       const now = performance.now();
+      /* Firefox peut compter en lignes plutôt qu'en pixels */
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      const abs = Math.abs(delta);
+      const sign = Math.sign(delta);
       const quiet = now - lastWheel > QUIET_MS;
+      /* sans pause, un cran qui repart à la hausse ou change de sens n'est
+         plus de l'inertie : c'est un nouveau geste */
+      const fresh =
+        quiet ||
+        (now - lastStep > GESTURE_MS &&
+          (sign !== lastSign ||
+            (abs > lastAbs * BOOST && abs - lastAbs >= BOOST_MIN)));
       lastWheel = now;
-      if (moving) return;
-      if (settle && !quiet) return;
+      lastAbs = abs;
+      lastSign = sign;
+      if (settle && !fresh) return;
       settle = false;
       /* un nouveau geste repart de zéro */
-      if (quiet) total = 0;
-      /* Firefox peut compter en lignes plutôt qu'en pixels */
-      total += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      if (fresh) total = 0;
+      total += delta;
       if (Math.abs(total) < THRESHOLD) return;
       const dir = Math.sign(total);
       total = 0;
       settle = true;
-      go(dir);
+      lastStep = now;
+      /* pendant un glissé, le geste attend son tour (un seul en réserve) */
+      if (moving) queued = dir;
+      else go(dir);
     };
 
     const onKey = (e: KeyboardEvent) => {
@@ -140,7 +174,7 @@ export function ScreenScroll() {
       const up = ["ArrowUp", "PageUp"].includes(e.key) || (space && e.shiftKey);
       if (!down && !up) {
         /* une autre touche (Tab vers un lien plus bas…) reprend la main */
-        if (moving) stop();
+        interrupt();
         return;
       }
       /* l'espace garde son rôle sur un bouton ou un lien */
@@ -158,6 +192,7 @@ export function ScreenScroll() {
     /* un clic (barre de défilement, lien de la barre du haut) ou un focus
        qui fait défiler vers lui interrompent le glissé */
     const interrupt = () => {
+      queued = 0;
       if (moving) stop();
     };
 
