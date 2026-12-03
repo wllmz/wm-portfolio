@@ -137,6 +137,9 @@ export function ScreenScroll() {
       const now = performance.now();
       /* Firefox peut compter en lignes plutôt qu'en pixels */
       const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      /* un cran nul (fin de phase d'un pavé) ne dit rien du geste : il
+         fausserait le sens retenu */
+      if (delta === 0) return;
       const abs = Math.abs(delta);
       const sign = Math.sign(delta);
       const quiet = now - lastWheel > QUIET_MS;
