@@ -11,10 +11,13 @@ const THRESHOLD = 40;
 /* après un glissé, l'inertie d'un pavé tactile continue d'envoyer des crans :
    on les ignore tant qu'ils arrivent à moins de ce délai les uns des autres */
 const QUIET_MS = 180;
-/* l'inertie ne fait que décroître : un cran nettement plus fort que le
-   précédent (×BOOST, et d'au moins BOOST_MIN px) est un nouveau geste, même
-   sans pause. Pas avant GESTURE_MS après le dernier cran retenu, le temps que
-   le doigt du geste précédent ait fini d'accélérer. */
+/* l'inertie ne fait que décroître : deux crans de suite nettement plus forts
+   chacun que le précédent (×BOOST, et d'au moins BOOST_MIN px) font un nouveau
+   geste, même sans pause. Deux, car le navigateur peut fusionner deux crans
+   d'inertie en un seul, plus fort. Pas avant GESTURE_MS après le dernier cran
+   retenu, le temps que le doigt du geste précédent ait fini d'accélérer. Un
+   cran de sens inverse plus faible que BOOST_MIN (le doigt qui se lève) est
+   du bruit. */
 const BOOST = 1.5;
 const BOOST_MIN = 8;
 const GESTURE_MS = 250;
@@ -42,14 +45,18 @@ export function ScreenScroll() {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     const html = document.documentElement;
     let moving = false;
-    /* après un glissé, on attend une pause avant d'accepter un nouveau geste */
+    /* après un glissé, on attend un nouveau geste (une pause, un cran qui
+       repart à la hausse ou change de sens) avant d'avancer encore */
     let settle = false;
     let total = 0;
     let lastWheel = 0;
-    /* le dernier cran reçu (valeur absolue, sens) et l'heure du dernier
-       geste retenu, pour reconnaître un nouveau geste dans l'inertie */
+    /* le dernier cran reçu (valeur absolue, sens), et non le dernier geste :
+       on suit la décroissance de l'inertie cran par cran. Avec le nombre de
+       crans de suite en hausse et l'heure du dernier geste retenu, ils
+       reconnaissent un nouveau geste dans l'inertie */
     let lastAbs = 0;
     let lastSign = 0;
+    let rising = 0;
     let lastStep = 0;
     /* un geste reçu pendant un glissé : il part dès que celui-ci finit */
     let queued = 0;
@@ -143,20 +150,24 @@ export function ScreenScroll() {
       const abs = Math.abs(delta);
       const sign = Math.sign(delta);
       const quiet = now - lastWheel > QUIET_MS;
-      /* sans pause, un cran qui repart à la hausse ou change de sens n'est
-         plus de l'inertie : c'est un nouveau geste */
+      /* un petit cran de sens inverse, sans pause : le doigt qui se lève */
+      if (!quiet && sign !== lastSign && abs < BOOST_MIN) return;
+      const turned = sign !== lastSign;
+      rising =
+        abs > lastAbs * BOOST && abs - lastAbs >= BOOST_MIN ? rising + 1 : 0;
+      /* sans pause, des crans qui repartent à la hausse ou changent de sens ne
+         sont plus de l'inertie : c'est un nouveau geste */
       const fresh =
-        quiet ||
-        (now - lastStep > GESTURE_MS &&
-          (sign !== lastSign ||
-            (abs > lastAbs * BOOST && abs - lastAbs >= BOOST_MIN)));
+        quiet || (now - lastStep > GESTURE_MS && (turned || rising >= 2));
       lastWheel = now;
       lastAbs = abs;
       lastSign = sign;
       if (settle && !fresh) return;
+      /* un nouveau geste ou un demi-tour repartent de zéro ; une hausse au
+         milieu d'un geste pas encore compté ne lui fait pas perdre ce qu'il
+         a cumulé */
+      if (quiet || settle || turned) total = 0;
       settle = false;
-      /* un nouveau geste repart de zéro */
-      if (fresh) total = 0;
       total += delta;
       if (Math.abs(total) < THRESHOLD) return;
       const dir = Math.sign(total);
